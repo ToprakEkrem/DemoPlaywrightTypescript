@@ -1,0 +1,156 @@
+# Playwright E2E pipeline for Azure DevOps
+#
+# Stages:
+#   1. Quality  → typecheck, lint, format check
+#   2. Test     → Playwright tests, split over N parallel agents (sharding)
+#   3. Report   → merges the shard results into one HTML report (pipeline artifact)
+#
+# Prerequisites in Azure DevOps (Pipelines → Library):
+#   Variable group "playwright-secrets" with APP_USERNAME and APP_PASSWORD (mark the password as secret).
+
+trigger:
+  branches:
+    include: [main]
+
+pr:
+  branches:
+    include: [main]
+
+schedules:
+  - cron: '0 3 * * 1-5' # UTC, every weekday night
+    displayName: Nightly regression
+    branches:
+      include: [main]
+    always: true
+
+parameters:
+  - name: testEnv
+    displayName: Environment
+    type: string
+    default: dev
+    values: [dev, staging]
+  - name: project
+    displayName: Playwright project (browser)
+    type: string
+    default: chromium
+    values: [all, chromium, firefox, webkit, mobile-chrome, api]
+  - name: tags
+    displayName: Tag filter
+    type: string
+    default: all
+    values: [all, '@smoke', '@regression', '@e2e']
+  - name: shards
+    displayName: Number of parallel agents (shards)
+    type: number
+    default: 2
+
+variables:
+  - group: playwright-secrets
+  - name: CI
+    value: 'true'
+  - name: TEST_ENV
+    value: ${{ parameters.testEnv }}
+  - name: npm_config_cache
+    value: $(Pipeline.Workspace)/.npm
+  - name: PLAYWRIGHT_BROWSERS_PATH
+    value: $(Pipeline.Workspace)/ms-playwright
+
+pool:
+  vmImage: ubuntu-latest
+
+stages:
+  - stage: Quality
+    displayName: Code quality
+    jobs:
+      - job: Static
+        displayName: Typecheck, lint & format
+        steps:
+          - template: pipelines/templates/install.yml
+          - script: npm run typecheck
+            displayName: Typecheck
+          - script: npm run lint
+            displayName: Lint
+          - script: npm run format:check
+            displayName: Prettier check
+
+  - stage: Test
+    displayName: Playwright tests (${{ parameters.testEnv }})
+    dependsOn: Quality
+    jobs:
+      - job: Playwright
+        displayName: Playwright
+        timeoutInMinutes: 60
+        strategy:
+          parallel: ${{ parameters.shards }}
+        steps:
+          - template: pipelines/templates/install.yml
+            parameters:
+              installBrowsers: true
+              project: ${{ parameters.project }}
+
+          - bash: |
+              set -euo pipefail
+              ARGS=(--shard="$(System.JobPositionInPhase)/$(System.TotalJobsInPhase)")
+              if [ "${{ parameters.project }}" != "all" ]; then ARGS+=(--project="${{ parameters.project }}"); fi
+              if [ "${{ parameters.tags }}" != "all" ]; then ARGS+=(--grep="${{ parameters.tags }}"); fi
+              echo "Running: npx playwright test ${ARGS[*]}"
+              npx playwright test "${ARGS[@]}"
+            displayName: Run Playwright tests
+            env:
+              # Secret variables are not exposed automatically: map them explicitly.
+              APP_USERNAME: $(APP_USERNAME)
+              APP_PASSWORD: $(APP_PASSWORD)
+
+          - task: PublishTestResults@2
+            displayName: Publish JUnit results
+            condition: succeededOrFailed()
+            inputs:
+              testResultsFormat: JUnit
+              testResultsFiles: test-results/junit/results.xml
+              testRunTitle: Playwright ${{ parameters.project }} - shard $(System.JobPositionInPhase)
+              mergeTestResults: true
+              failTaskOnFailedTests: false # the test step itself already fails the job
+
+          - task: PublishPipelineArtifact@1
+            displayName: Publish blob report
+            condition: succeededOrFailed()
+            inputs:
+              targetPath: blob-report
+              artifact: blob-report-$(System.JobPositionInPhase)
+
+          - task: PublishPipelineArtifact@1
+            displayName: Publish traces/screenshots/videos
+            condition: failed()
+            inputs:
+              targetPath: test-results/artifacts
+              artifact: test-artifacts-$(System.JobPositionInPhase)-attempt$(System.JobAttempt)
+
+  - stage: Report
+    displayName: Merge HTML report
+    dependsOn: Test
+    condition: succeededOrFailed()
+    jobs:
+      - job: Merge
+        displayName: Merge shard reports
+        steps:
+          - template: pipelines/templates/install.yml
+
+          - task: DownloadPipelineArtifact@2
+            displayName: Download blob reports
+            inputs:
+              buildType: current
+              itemPattern: blob-report-*/**
+              targetPath: $(Pipeline.Workspace)/downloaded
+
+          - bash: |
+              set -euo pipefail
+              mkdir -p all-blob-reports
+              find "$(Pipeline.Workspace)/downloaded" -name '*.zip' -exec cp {} all-blob-reports/ \;
+              npx playwright merge-reports --reporter html ./all-blob-reports
+            displayName: Merge into one HTML report
+
+          - task: PublishPipelineArtifact@1
+            displayName: Publish HTML report
+            inputs:
+              targetPath: playwright-report
+              artifact: playwright-report

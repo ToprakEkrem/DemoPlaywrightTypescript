@@ -1,0 +1,22 @@
+# Dependencies
+node_modules/
+
+# Playwright output
+/test-results/
+/playwright-report/
+/blob-report/
+/all-blob-reports/
+/playwright/.cache/
+
+# Stored login sessions (contain cookies/tokens)
+/.auth/
+
+# Local env + secrets (env/.env.<name> files hold no secrets and ARE committed)
+.env
+.env.local
+.env.*.local
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.idea/

@@ -1,0 +1,5 @@
+# Normalize line endings (Windows devs + Linux build agents)
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.zip binary

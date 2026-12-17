@@ -1,0 +1,47 @@
+# Reusable steps: Node setup, cached npm install and (optionally) cached Playwright browsers.
+parameters:
+  - name: nodeVersion
+    type: string
+    default: '24.x'
+  - name: installBrowsers
+    type: boolean
+    default: false
+  - name: project
+    type: string
+    default: all
+
+steps:
+  - task: NodeTool@0
+    displayName: Use Node ${{ parameters.nodeVersion }}
+    inputs:
+      versionSpec: ${{ parameters.nodeVersion }}
+
+  - task: Cache@2
+    displayName: Cache npm
+    inputs:
+      key: 'npm | "$(Agent.OS)" | package-lock.json'
+      restoreKeys: |
+        npm | "$(Agent.OS)"
+      path: $(npm_config_cache)
+
+  - script: npm ci
+    displayName: npm ci
+
+  - ${{ if parameters.installBrowsers }}:
+      - task: Cache@2
+        displayName: Cache Playwright browsers
+        inputs:
+          key: 'playwright | "$(Agent.OS)" | ${{ parameters.project }} | package-lock.json'
+          path: $(PLAYWRIGHT_BROWSERS_PATH)
+
+      - bash: |
+          set -euo pipefail
+          case "${{ parameters.project }}" in
+            chromium|mobile-chrome|api) BROWSERS="chromium" ;;
+            firefox) BROWSERS="chromium firefox" ;;   # setup project runs in the default (chromium) browser
+            webkit)  BROWSERS="chromium webkit" ;;
+            *)       BROWSERS="" ;;                     # all browsers
+          esac
+          # --with-deps installs OS dependencies (always needed, not cached); browsers are skipped when cached.
+          npx playwright install --with-deps $BROWSERS
+        displayName: Install Playwright browsers
